@@ -100,7 +100,48 @@ class LoomyProvider(
 
     // ------------------------------------------------------------------ 对话
 
-    override fun openChat(account: ProviderAccount, openAiBody: String): ChatCall {
+
+    // 上游限流契约（2026-12-30 实测）：单账号拒绝并发（多路齐发全 429「模型服务当前繁忙」），
+    // 串行间隔 <3s 也 429，>=3s 稳定放行。所有上游请求统一过全局串行闸门，
+    // App 的并发模型测试由此被摊平成串行，不再触发上游限流。
+    private val upstreamGate = java.util.concurrent.Semaphore(1, true)
+    @Volatile private var lastUpstreamRequestAt: Long = 0L
+    /** 相邻上游请求的最小间隔（毫秒）。实测 3s 是安全线，留余量取 3.2s。 */
+    private val upstreamMinIntervalMs: Long = 3_200L
+    /** 429 退避重试次数与固定退避时长。 */
+    private val rateLimitRetries: Int = 2
+    private val rateLimitBackoffMs: Long = 3_500L
+
+    /** 串行过闸：保证相邻上游请求间隔不低于最小值。 */
+    private fun <T> gated(block: () -> T): T {
+        upstreamGate.acquire()
+        try {
+            val wait = lastUpstreamRequestAt + upstreamMinIntervalMs - System.currentTimeMillis()
+            if (wait > 0) Thread.sleep(wait)
+            return block()
+        } finally {
+            lastUpstreamRequestAt = System.currentTimeMillis()
+            upstreamGate.release()
+        }
+    }
+
+    override fun openChat(account: ProviderAccount, openAiBody: String): ChatCall = gated {
+        val first = openChatUpstream(account, openAiBody)
+        // 429 退避重试：等一个间隔后重放（重试同样过闸保持全局限速）。
+        if (first.status != 429) return@gated first
+        var call = first
+        var attempt = 0
+        while (call.status == 429 && attempt < rateLimitRetries) {
+            attempt++
+            call.close()
+            hooks.onLog("Loomy 429 限流，第 $attempt 次退避重试（${rateLimitBackoffMs}ms 后）")
+            gated { Thread.sleep(rateLimitBackoffMs) }
+            call = openChatUpstream(account, openAiBody)
+        }
+        call
+    }
+
+    private fun openChatUpstream(account: ProviderAccount, openAiBody: String): ChatCall {
         val loomy = parseOrNull(account) ?: return FailedChatCall(401, "账号凭证无法解析")
         val model = resolveModel(requestedModelOf(openAiBody))
         val streaming = isStreamingBody(openAiBody)

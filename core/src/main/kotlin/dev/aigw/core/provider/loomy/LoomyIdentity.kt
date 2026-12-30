@@ -22,7 +22,7 @@ object LoomyIdentity {
             .digest(("loomy-device:$who").toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
         // 变体位：摘要第 17 个十六进制位取低两位置为 10b，版本位固定 4
-        val variant = ((h[16].digitToInt() and 0x3) or 0x8).toString(16)
+        val variant = ((h[16].digitToInt(16) and 0x3) or 0x8).toString(16)
         return "desktop-${h.substring(0, 8)}-${h.substring(8, 12)}-4${h.substring(13, 16)}" +
             "-$variant${h.substring(17, 20)}-${h.substring(20, 32)}"
     }

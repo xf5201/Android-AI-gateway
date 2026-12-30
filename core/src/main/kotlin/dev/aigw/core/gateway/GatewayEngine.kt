@@ -2088,13 +2088,16 @@ class GatewayEngine(
         val resolvedModel = provider.resolveModel(modelId)
         // 不指定 max_tokens：上游对 max_output_tokens 有下限（传 1 会被模型提供方
         // 以 11133 integer_below_min_value 拒绝），而探测只需要建连与首字节时间。
+        // 探针内容不能用 "ping"：上游风控对该词精准软拒绝（HTTP 200 + 流内
+        // 4011 access_rejected），表现为「测试全失败但正常对话可用」。
+        // 2026-12-30 实测边界：ping 被拒，hi/test/1/你好/hello 均放行。
         val probeBody = JsonObject().apply {
             addProperty("model", resolvedModel)
             addProperty("stream", false)
             add("messages", com.google.gson.JsonArray().apply {
                 add(JsonObject().apply {
                     addProperty("role", "user")
-                    addProperty("content", "ping")
+                    addProperty("content", "hi")
                 })
             })
         }.toString()
